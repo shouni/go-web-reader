@@ -11,8 +11,9 @@ import (
 
 // storageReaderCache lazily initialises and holds the storage reader for one scheme.
 //
-// The lock is per scheme because initialisation involves I/O such as resolving credentials. With a
-// shared lock, an S3 Open or even Close would wait while GCS initialisation is stuck.
+// The lock belongs to the cache, not to the reader, because initialisation involves I/O such as
+// resolving credentials. HTTP(S) Opens never take it, so a stuck GCS initialisation does not hold
+// them up, and a scheme added later gets its own cache and lock.
 //
 // remoteio.Lazy cannot replace it. What is managed here is the Factory's lifetime (Close, and refusing
 // use after release); Lazy only wraps a Handler and has no lifetime.

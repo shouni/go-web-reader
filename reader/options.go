@@ -9,7 +9,6 @@ import (
 	"github.com/shouni/go-http-kit/httpkit"
 	"github.com/shouni/go-remote-io/remoteio"
 	"github.com/shouni/go-remote-io/remoteio/gcs"
-	"github.com/shouni/go-remote-io/remoteio/s3"
 	"github.com/shouni/go-web-reader/extract"
 	"github.com/shouni/netarmor/securenet"
 )
@@ -59,7 +58,7 @@ type RetryClassifier interface {
 // It takes a context because it resolves names.
 type SafeURLValidator func(context.Context, string) error
 
-// StorageFactory creates the set of GCS/S3 clients.
+// StorageFactory creates the set of GCS clients.
 // It establishes real connections, so it is called only on the first Open for its scheme.
 type StorageFactory func(context.Context) (remoteio.Factory, error)
 
@@ -83,7 +82,6 @@ type options struct {
 	httpClient    HTTPClient
 	safeURL       SafeURLValidator
 	newGCSFactory StorageFactory
-	newS3Factory  StorageFactory
 	retry         retryPolicy
 }
 
@@ -98,7 +96,6 @@ func newOptions(opts ...Option) options {
 		extractor:     extract.Engine{},
 		httpClient:    httpkit.New(),
 		newGCSFactory: func(ctx context.Context) (remoteio.Factory, error) { return gcs.New(ctx) },
-		newS3Factory:  func(ctx context.Context) (remoteio.Factory, error) { return s3.New(ctx) },
 		retry: retryPolicy{
 			maxRetries:      DefaultMaxRetries,
 			initialInterval: DefaultRetryInitialInterval,
@@ -178,7 +175,7 @@ func WithHTTPClient(client HTTPClient) Option {
 
 // WithSafeURLValidator swaps the URL safety check.
 //
-// The validator is called only on the HTTP(S) branch. gs:// / s3:// do not go through it, because
+// The validator is called only on the HTTP(S) branch. gs:// does not go through it, because
 // the cloud SDK decides where to connect, so it is not a seam for rejecting storage URIs.
 //
 // To point at a local test server, swap WithHTTPClient as well. Loosening only the validator still
@@ -196,15 +193,6 @@ func WithGCSFactory(fn StorageFactory) Option {
 	return func(o *options) {
 		if fn != nil {
 			o.newGCSFactory = fn
-		}
-	}
-}
-
-// WithS3Factory swaps how the S3 factory is created.
-func WithS3Factory(fn StorageFactory) Option {
-	return func(o *options) {
-		if fn != nil {
-			o.newS3Factory = fn
 		}
 	}
 }

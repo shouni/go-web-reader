@@ -1,5 +1,5 @@
 // Package reader provides a universal reader that reads content from any kind of URI, such as
-// HTTP/HTTPS or GCS/S3, and extracts the content where needed.
+// HTTP/HTTPS or GCS, and extracts the content where needed.
 package reader
 
 import (
@@ -14,7 +14,7 @@ import (
 	"github.com/shouni/netarmor/securenet"
 )
 
-// The HTTP(S) scheme names. They have the same granularity as remoteio.SchemeGCS / SchemeS3, so all of
+// The HTTP(S) scheme names. They have the same granularity as remoteio.SchemeGCS, so all of
 // Open's dispatch is a string comparison of this form.
 //
 // The spelling comes from netarmor's constants. If the spelling securenet considers "http" and the one
@@ -46,14 +46,15 @@ type UniversalReader struct {
 
 // Open determines the URI's scheme and returns the appropriate read stream.
 //
-// It handles four schemes, https:// / http:// / gs:// / s3://, and returns an
-// "unsupported URI scheme" error for anything else. Local file paths are out of scope.
+// It handles three schemes, https:// / http:// / gs://, and returns an
+// "unsupported URI scheme" error for anything else, s3:// included (removed in v1.9.0). Local file
+// paths are out of scope.
 //
 // The scheme must be written in lower case. The check is a plain string comparison of what precedes
 // "://"; unlike url.Parse it does not normalise case, so an upper-case scheme such as HTTPS:// is
 // treated as unsupported.
 //
-// gs:// / s3:// return a stream, but HTTP(S) reads the whole response before returning, for
+// gs:// returns a stream, but HTTP(S) reads the whole response before returning, for
 // main-content extraction and retries. Reading the returned stream bit by bit saves no memory
 // (the cap is go-http-kit's response size limit).
 func (r *UniversalReader) Open(ctx context.Context, uri string) (io.ReadCloser, error) {
@@ -67,14 +68,14 @@ func (r *UniversalReader) Open(ctx context.Context, uri string) (io.ReadCloser, 
 		return nil, fmt.Errorf("reader is not available: %w", ErrClosed)
 	}
 
-	// The scheme is taken with the same function as go-remote-io. gs/s3 URIs are handed to remoteio as
+	// The scheme is taken with the same function as go-remote-io. gs:// URIs are handed to remoteio as
 	// they are, so disagreeing on where the scheme ends would be a real bug.
 	scheme := remoteio.Scheme(uri)
 
 	// Dispatch comes before the URL safety check, and the check applies only to HTTP(S). The check asks
-	// whether the peer we dial ourselves is safe, and gs:// / s3://, where the cloud SDK decides where to
-	// connect, have no such peer. Moreover securenet.ValidateURL rejects anything other than http/https
-	// as a scheme violation, so running every scheme through it would make GCS/S3 impossible to open.
+	// whether the peer we dial ourselves is safe, and gs://, where the cloud SDK decides where to
+	// connect, has no such peer. Moreover securenet.ValidateURL rejects anything other than http/https
+	// as a scheme violation, so running every scheme through it would make GCS impossible to open.
 	//
 	// Do not use securenet's checks (IsSecureServiceURL / ValidateURL) as the dispatch condition.
 	// The former allows plain HTTP only to localhost and the like, which would leave http:// unsupported
@@ -111,7 +112,7 @@ func (r *UniversalReader) ReadAll(ctx context.Context, uri string) ([]byte, erro
 
 // ReadAllLimit is like ReadAll, but returns ErrTooLarge when the content exceeds maxBytes.
 //
-// ReadAll has no limit. HTTP stops at HandleResponse's 25MB, but gs:// and s3:// hand the stream
+// ReadAll has no limit. HTTP stops at HandleResponse's 25MB, but gs:// hands the stream
 // straight through, so applying a limit had become the caller's job. Each service was writing the same
 // "read one byte more than the limit to tell an overflow" routine, so it lives here. To truncate
 // instead, use ReadText.
@@ -191,8 +192,8 @@ func (r *UniversalReader) Close() error {
 
 // New creates a new UniversalReader.
 //
-// It returns no error because it establishes no external connection. GCS/S3 clients are not created
-// until the first Open for that scheme, and that is where a failure would surface.
+// It returns no error because it establishes no external connection. The GCS client is not created
+// until the first gs:// Open, and that is where a failure would surface.
 func New(opts ...Option) *UniversalReader {
 	cfg := newOptions(opts...)
 
@@ -203,7 +204,6 @@ func New(opts ...Option) *UniversalReader {
 		retry:      cfg.retry,
 		storages: map[string]*storageReaderCache{
 			remoteio.SchemeGCS: {label: "GCS", newFactory: cfg.newGCSFactory},
-			remoteio.SchemeS3:  {label: "S3", newFactory: cfg.newS3Factory},
 		},
 	}
 }

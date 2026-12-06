@@ -113,7 +113,6 @@ func TestNilOptionsAreIgnored(t *testing.T) {
 		{name: "nil Option itself", opt: nil},
 		{name: "safe URL validator", opt: WithSafeURLValidator(nil)},
 		{name: "GCS factory", opt: WithGCSFactory(nil)},
-		{name: "S3 factory", opt: WithS3Factory(nil)},
 		{name: "HTTP client", opt: WithHTTPClient(nil)},
 		{name: "extractor", opt: WithExtractor(nil)},
 	}
@@ -126,10 +125,8 @@ func TestNilOptionsAreIgnored(t *testing.T) {
 			if r.safeURL == nil || r.extractor == nil || r.httpClient == nil {
 				t.Fatal("a nil option lost a default dependency")
 			}
-			for _, scheme := range []string{remoteio.SchemeGCS, remoteio.SchemeS3} {
-				if storageCache(t, r, scheme).newFactory == nil {
-					t.Fatalf("the %s factory was lost", scheme)
-				}
+			if storageCache(t, r, remoteio.SchemeGCS).newFactory == nil {
+				t.Fatal("the GCS factory was lost")
 			}
 		})
 	}
@@ -192,17 +189,25 @@ func TestOpenRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+// s3:// was supported until v1.8.x. It must now fail like any other unknown scheme, rather than
+// reaching a storage backend.
 func TestOpenRejectsUnsupportedScheme(t *testing.T) {
 	t.Parallel()
 
-	r := newTestReader(t, &stubExtractor{})
+	for _, uri := range []string{"ftp://example.com/file.txt", "s3://bucket/path.txt"} {
+		t.Run(uri, func(t *testing.T) {
+			t.Parallel()
 
-	_, err := r.Open(context.Background(), "ftp://example.com/file.txt")
-	if err == nil {
-		t.Fatal("Open() error = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "unsupported URI scheme") {
-		t.Fatalf("Open() error = %v", err)
+			r := newTestReader(t, &stubExtractor{})
+
+			_, err := r.Open(context.Background(), uri)
+			if err == nil {
+				t.Fatal("Open() error = nil, want error")
+			}
+			if !strings.Contains(err.Error(), "unsupported URI scheme") {
+				t.Fatalf("Open() error = %v", err)
+			}
+		})
 	}
 }
 
@@ -221,7 +226,7 @@ func TestOpenWrapsSafeURLValidatorError(t *testing.T) {
 }
 
 // The URL safety check must apply only to HTTP(S).
-// For gs:// / s3://, where the cloud SDK decides where to connect, there is no peer to check.
+// For gs://, where the cloud SDK decides where to connect, there is no peer to check.
 func TestSafeURLValidatorRunsOnlyForHTTP(t *testing.T) {
 	t.Parallel()
 
@@ -233,7 +238,6 @@ func TestSafeURLValidatorRunsOnlyForHTTP(t *testing.T) {
 		{name: "https", uri: "https://example.com/a.txt", wantCalled: true},
 		{name: "http", uri: "http://example.com/a.txt", wantCalled: true},
 		{name: "gs", uri: "gs://bucket/path.txt"},
-		{name: "s3", uri: "s3://bucket/path.txt"},
 		{name: "unsupported", uri: "ftp://example.com/a.txt"},
 	}
 
@@ -246,9 +250,6 @@ func TestSafeURLValidatorRunsOnlyForHTTP(t *testing.T) {
 				WithExtractor(&stubExtractor{}),
 				WithHTTPClient(&stubHTTPClient{contentType: "text/plain", body: "body"}),
 				WithGCSFactory(func(context.Context) (remoteio.Factory, error) {
-					return &stubFactory{reader: &stubReader{content: "body"}}, nil
-				}),
-				WithS3Factory(func(context.Context) (remoteio.Factory, error) {
 					return &stubFactory{reader: &stubReader{content: "body"}}, nil
 				}),
 				WithSafeURLValidator(func(_ context.Context, uri string) error {
@@ -306,7 +307,7 @@ func TestReadAllReadsWholeContent(t *testing.T) {
 	}
 }
 
-// ReadAll has no limit, and gs:// / s3:// do not even get HTTP's 25MB. Each service was writing a
+// ReadAll has no limit, and gs:// does not even get HTTP's 25MB. Each service was writing a
 // bounded read itself, so this pins that routine (read one byte more to tell an overflow).
 func TestReadAllLimit(t *testing.T) {
 	t.Parallel()

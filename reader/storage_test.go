@@ -5,9 +5,7 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/shouni/go-remote-io/remoteio"
 )
@@ -110,95 +108,6 @@ func TestOpenGCSUsesInjectedReader(t *testing.T) {
 	}
 }
 
-func TestOpenS3UsesInjectedReader(t *testing.T) {
-	t.Parallel()
-
-	storageReader := &stubReader{content: "s3 body"}
-	r := newTestReader(t, &stubExtractor{})
-	storageCache(t, r, remoteio.SchemeS3).reader = storageReader
-
-	stream, err := r.Open(context.Background(), "s3://bucket/path.txt")
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	defer stream.Close()
-
-	body, err := io.ReadAll(stream)
-	if err != nil {
-		t.Fatalf("ReadAll() error = %v", err)
-	}
-	if got := string(body); got != "s3 body" {
-		t.Fatalf("body = %q, want %q", got, "s3 body")
-	}
-	if storageReader.lastPath != "s3://bucket/path.txt" {
-		t.Fatalf("reader.lastPath = %q", storageReader.lastPath)
-	}
-}
-
-// TestOpenStorageInitializesSchemesIndependently checks that one scheme opens independently even
-// while the other's initialisation is stuck. Initialisation involves I/O such as resolving
-// credentials, so a shared lock here would drag one scheme into the other's delay.
-func TestOpenStorageInitializesSchemesIndependently(t *testing.T) {
-	t.Parallel()
-
-	release := make(chan struct{})
-	gcsStarted := make(chan struct{})
-
-	r := newTestReader(t, &stubExtractor{},
-		WithGCSFactory(func(context.Context) (remoteio.Factory, error) {
-			close(gcsStarted)
-			<-release // deliberately stall GCS initialisation
-			return &stubFactory{reader: &stubReader{content: "gcs body"}}, nil
-		}),
-		WithS3Factory(func(context.Context) (remoteio.Factory, error) {
-			return &stubFactory{reader: &stubReader{content: "s3 body"}}, nil
-		}),
-	)
-
-	// Release the stall before Close so the test does not hang on failure either.
-	// t.Cleanup is LIFO, so the release registered later runs first.
-	t.Cleanup(func() { _ = r.Close() })
-	var releaseOnce sync.Once
-	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-
-	go func() {
-		stream, err := r.Open(context.Background(), "gs://bucket/blocked.txt")
-		if err == nil {
-			_ = stream.Close()
-		}
-	}()
-
-	<-gcsStarted
-
-	type result struct {
-		body string
-		err  error
-	}
-	s3Done := make(chan result, 1)
-	go func() {
-		stream, err := r.Open(context.Background(), "s3://bucket/path.txt")
-		if err != nil {
-			s3Done <- result{err: err}
-			return
-		}
-		defer stream.Close()
-		body, err := io.ReadAll(stream)
-		s3Done <- result{body: string(body), err: err}
-	}()
-
-	select {
-	case got := <-s3Done:
-		if got.err != nil {
-			t.Fatalf("Open(s3) error = %v", got.err)
-		}
-		if got.body != "s3 body" {
-			t.Fatalf("body = %q, want %q", got.body, "s3 body")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("S3 Open is waiting for GCS initialisation to finish")
-	}
-}
-
 func TestOpenStorageReusesCachedReader(t *testing.T) {
 	t.Parallel()
 
@@ -269,22 +178,18 @@ func TestCloseClosesManagedResources(t *testing.T) {
 	t.Parallel()
 
 	gcsCloser := &stubCloser{}
-	s3Closer := &stubCloser{}
 	r := newTestReader(t, &stubExtractor{})
 	gcsCache := storageCache(t, r, remoteio.SchemeGCS)
-	s3Cache := storageCache(t, r, remoteio.SchemeS3)
 	gcsCache.reader = &stubReader{}
 	gcsCache.closer = gcsCloser
-	s3Cache.reader = &stubReader{}
-	s3Cache.closer = s3Closer
 
 	if err := r.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
-	if gcsCloser.closed != 1 || s3Closer.closed != 1 {
-		t.Fatalf("close counts = (%d, %d), want (1, 1)", gcsCloser.closed, s3Closer.closed)
+	if gcsCloser.closed != 1 {
+		t.Fatalf("close count = %d, want 1", gcsCloser.closed)
 	}
-	if gcsCache.reader != nil || gcsCache.closer != nil || s3Cache.reader != nil || s3Cache.closer != nil {
+	if gcsCache.reader != nil || gcsCache.closer != nil {
 		t.Fatal("managed resources were not cleared")
 	}
 }
@@ -351,46 +256,31 @@ func TestOpenAfterCloseDoesNotReinitialize(t *testing.T) {
 	}
 }
 
-// gs:// / s3:// must open with the default URL safety check in place.
+// gs:// must open with the default URL safety check in place.
 //
 // securenet.ValidateURL (netarmor v1.3.0 and later) rejects anything other than http/https, so
-// running every scheme through the check would make GCS/S3 impossible to open. This is the only test
+// running every scheme through the check would make GCS impossible to open. This is the only test
 // that checks it without swapping the default validator, so it does not pass WithSafeURLValidator.
 func TestOpenStorageWithDefaultURLValidator(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name string
-		uri  string
-		opt  func(StorageFactory) Option
-	}{
-		{name: "GCS", uri: "gs://bucket/path.txt", opt: WithGCSFactory},
-		{name: "S3", uri: "s3://bucket/path.txt", opt: WithS3Factory},
+	const uri = "gs://bucket/path.txt"
+	r := New(WithExtractor(&stubExtractor{}), WithGCSFactory(func(context.Context) (remoteio.Factory, error) {
+		return &stubFactory{reader: &stubReader{content: "storage body"}}, nil
+	}))
+	defer func() { _ = r.Close() }()
+
+	stream, err := r.Open(context.Background(), uri)
+	if err != nil {
+		t.Fatalf("Open(%s) error = %v", uri, err)
 	}
+	defer func() { _ = stream.Close() }()
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			factory := func(context.Context) (remoteio.Factory, error) {
-				return &stubFactory{reader: &stubReader{content: "storage body"}}, nil
-			}
-			r := New(WithExtractor(&stubExtractor{}), tt.opt(factory))
-			defer func() { _ = r.Close() }()
-
-			stream, err := r.Open(context.Background(), tt.uri)
-			if err != nil {
-				t.Fatalf("Open(%s) error = %v", tt.uri, err)
-			}
-			defer func() { _ = stream.Close() }()
-
-			body, err := io.ReadAll(stream)
-			if err != nil {
-				t.Fatalf("ReadAll() error = %v", err)
-			}
-			if got := string(body); got != "storage body" {
-				t.Fatalf("body = %q, want %q", got, "storage body")
-			}
-		})
+	body, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("ReadAll() error = %v", err)
+	}
+	if got := string(body); got != "storage body" {
+		t.Fatalf("body = %q, want %q", got, "storage body")
 	}
 }

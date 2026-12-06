@@ -4,10 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Go Web Reader is a Go **library** (no CLI, no `main`) that reads content from a URI regardless of backend — `https://`, `http://`, `gs://`, and `s3://` all go through one `Open(ctx, uri)`. Two public packages:
+Go Web Reader is a Go **library** (no CLI, no `main`) that reads content from a URI regardless of backend — `https://`, `http://`, and `gs://` all go through one `Open(ctx, uri)`. Two public packages:
 
-- `reader` — scheme dispatch, Content-Type handling, fetch retry, GCS/S3 lazy init, DI options.
-  `reader.go` holds the public API and scheme dispatch, `options.go` the interfaces and `With*`, `fetch.go` HTTP fetching and retry, `http.go` Content-Type dispatch, and `storage.go` the lazy GCS/S3 init.
+- `reader` — scheme dispatch, Content-Type handling, fetch retry, GCS lazy init, DI options.
+  `reader.go` holds the public API and scheme dispatch, `options.go` the interfaces and `With*`, `fetch.go` HTTP fetching and retry, `http.go` Content-Type dispatch, and `storage.go` the lazy GCS init.
 - `extract` — HTML main-content extraction (charset detection included). Usable on its own.
   `extract.go` holds the public API and the extraction flow, `selectors.go` the selectors and tag sets, `text.go` text assembly for block elements, and `table.go` table flattening.
 
@@ -53,11 +53,11 @@ The price is that `extract` pulls in `x/text`'s encoding tables. It is the one e
 
 ### The URL safety check runs after scheme dispatch, and only for HTTP(S)
 
-The reason is in the comment on `Open`. What needs saying here is that the ordering guarantee depends on a test: `newTestReader` in `reader_test.go` / `storage_test.go` swaps the validator for a no-op, so **only `TestOpenStorageWithDefaultURLValidator` checks that `gs://` / `s3://` open with the default validator in place**. Do not delete it.
+The reason is in the comment on `Open`. What needs saying here is that the ordering guarantee depends on a test: `newTestReader` in `reader_test.go` / `storage_test.go` swaps the validator for a no-op, so **only `TestOpenStorageWithDefaultURLValidator` checks that `gs://` opens with the default validator in place**. Do not delete it.
 
 ### Retry belongs to reader, not to the HTTP seam
 
-`ReadAll` has no size limit of its own: HTTP stops at `HandleResponse`'s 25MB, but `gs://` / `s3://` hand the stream straight through. `ReadAllLimit` (fail with `ErrTooLarge`) and `ReadText` (truncate at a UTF-8 boundary, report it) exist because two services were hand-rolling the same read-one-byte-more-than-the-limit dance around `Open`. Neither logs; a truncation is the caller's to record.
+`ReadAll` has no size limit of its own: HTTP stops at `HandleResponse`'s 25MB, but `gs://` hands the stream straight through. `ReadAllLimit` (fail with `ErrTooLarge`) and `ReadText` (truncate at a UTF-8 boundary, report it) exist because two services were hand-rolling the same read-one-byte-more-than-the-limit dance around `Open`. Neither logs; a truncation is the caller's to record.
 
 The `HTTPClient` seam is only `Do`, so retry is applied by `fetchBytes` with `go-http-kit/retry`. The default `httpkit.Client` does not retry `Do` either, so without this not even the default configuration would ever retry. Whether to retry is delegated to the client when it satisfies `RetryClassifier`; the second half of `shouldRetryFetch` is the fallback for clients that do not. The default wait times are shorter than httpkit's (5 s initial, 30 s max) — because `Open` is a synchronous API. For the same reason a `Retry-After` instruction is also capped at `maxInterval` (`retry.WithMaxRetryAfter`). Backoff waits for the instructed value as is, and `MaxInterval` does not bound it, so without this a user-supplied URL whose server merely returns `Retry-After: 3600` would keep `Open` from returning until the ctx deadline. Beyond the cap it gives up without waiting, with `retry.ErrRetryAfterTooLong`.
 
@@ -88,7 +88,7 @@ goquery's string-taking `Find`/`Is` call `cascadia.Compile` on **every** call. E
 - **Close is terminal for every scheme**, including HTTP — `UniversalReader.closed` is the marker.
 - **Content-Type support** is the `mediaKinds` table in `reader/http.go`. Adding a type means editing that table and the README's Supported Content-Types list (in both `README.md` and `README.ja.md`; the only user-facing copy — `mediaKinds` is unexported). `resolveMediaType`'s rescue path — for headers `mime.ParseMediaType` rejects but real servers still send, like an unclosed quote around `charset` — only accepts a well-formed `type/subtype` token (`isMediaTypeToken`). Without that check `classifyMediaType`'s deliberately open `image/` prefix match let `"image/ 0"` through as an image, and handed back a string that is not a usable media type. A fuzz target found it.
 - **Both external-input surfaces are fuzzed** (`extract#FuzzText`, `reader#FuzzResolveMediaType`, 60s each in CI): arbitrary bytes from a user-supplied URL meet a DOM walk in one and hand-rolled header parsing in the other. `FuzzText` pins the return-value contract (an error means empty text and `hasBody` false; `hasBody` true means non-blank text) **and determinism** — the extractor walks maps in places, and an order leak there would change a notification's contents between runs.
-- **Scheme parsing** uses `remoteio.Scheme` for every scheme. For gs/s3 it is required, because the URI is handed to `remoteio.Reader.Open` as is; HTTP(S) follows it so that dispatch has a single path. Scheme names come from `securenet.SchemeHTTP` / `SchemeHTTPS`, and the keys are names without the separator (`"gs"`). Adding a scheme means one more entry in the `storages` map in `reader.New`.
+- **Scheme parsing** uses `remoteio.Scheme` for every scheme. For gs it is required, because the URI is handed to `remoteio.Reader.Open` as is; HTTP(S) follows it so that dispatch has a single path. Scheme names come from `securenet.SchemeHTTP` / `SchemeHTTPS`, and the keys are names without the separator (`"gs"`). Adding a scheme means one more entry in the `storages` map in `reader.New`.
 - **Upper-case schemes are not supported** (`HTTPS://`). If you add support, fix HTTP and storage together.
 - **Dispatch is not a security predicate**: do not use `securenet`'s checks for dispatch (the reason is in the comment on `Open`). On top of that, they resolve names, which would turn dispatch into I/O.
 - **README.md follows `public-docs/docs/library-readme-convention.md`**: scope and traps only, one "first call" code example, signatures and defaults in godoc, reasoning here. No option/retry tables, no changelog.
@@ -97,7 +97,7 @@ goquery's string-taking `Find`/`Is` call `cascadia.Compile` on **every** call. E
 
 - `goquery` + `cascadia` (goquery's own engine, used directly to precompile selectors) — `extract`.
 - `go-http-kit` — default client, `HandleResponse` (the 25MB cap), `retry.RunValue`.
-- `go-remote-io` — GCS/S3 abstraction and `Scheme`.
+- `go-remote-io` — GCS abstraction and `Scheme`.
 - `netarmor/securenet` — `ValidateURL` and the scheme constants.
 - `x/net` — `html` node types and `html/charset`.
 
@@ -106,3 +106,5 @@ Keep helpers local unless one earns its dependency: `normalizeSpace` used to be 
 ## History
 
 `extract` was absorbed from [`go-web-exact`](https://github.com/shouni/go-web-exact) v2.5.2 (retired); the import paths and names settled then (`pkg/reader` → `reader`, `ports.Extractor.ExtractText` → `reader.Extractor.Extract`, CLI dropped, `reader.New` stopped returning an error). Its `scraper`/`runner`/`builder` packages (parallel fetching, rate limiting, worker pool) were **not** brought over. If bulk scraping is needed again, recover them from that repo's `v2.5.2` tag rather than rewriting, and note that `scraper` bypassed `SafeURLValidator`: anything reintroduced here must go through it.
+
+`s3://` was removed on 2026-12-07 (v1.9.0): no consumer ever read `s3://`, and the AWS SDK it pulled in through `go-remote-io/remoteio/s3` dominated the Dependabot churn. An `s3://` URI now fails as an unsupported scheme (`TestOpenRejectsUnsupportedScheme`). If a real user appears, restore it from v1.8.19's tree (`WithS3Factory`, the `storages` entry and its tests) rather than rewriting.
