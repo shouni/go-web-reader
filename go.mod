@@ -60,3 +60,6 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+// v1.9.0 was tagged on the wrong commit (it is v1.8.19's code); use v1.9.1.
+retract v1.9.0
