@@ -17,7 +17,7 @@ storage (GCS) behind a single interface. Pass an `https://`, `http://` or `gs://
 content back as an `io.ReadCloser`, without caring how the backend is reached.
 
 Out of scope: **writing** (that is [go-remote-io](https://github.com/shouni/go-remote-io)'s job) and
-**local files** (read them directly with the standard library). `s3://` support was removed in v1.9.0 because
+**local files** (read them directly with the standard library). `s3://` support was removed in v1.9.1 because
 nothing used it; v1.8.x still has it.
 
 ### Where go-remote-io ends and this library begins

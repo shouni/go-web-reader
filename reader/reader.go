@@ -47,7 +47,7 @@ type UniversalReader struct {
 // Open determines the URI's scheme and returns the appropriate read stream.
 //
 // It handles three schemes, https:// / http:// / gs://, and returns an
-// "unsupported URI scheme" error for anything else, s3:// included (removed in v1.9.0). Local file
+// "unsupported URI scheme" error for anything else, s3:// included (removed in v1.9.1). Local file
 // paths are out of scope.
 //
 // The scheme must be written in lower case. The check is a plain string comparison of what precedes
